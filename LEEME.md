@@ -765,7 +765,7 @@ Opciones:
 | `--across` | Solo pares de archivos de tipos distintos: código con documentación, código con infraestructura. Lee todos los tipos salvo datos, a menos que `--kind` diga cuáles |
 | `--include-ext`, `--exclude-ext`, `--exclude-dir`, `--exclude` | Filtros de ruta, aplicados a las rutas del historial |
 
-Solo se emparejan archivos que todavía existen en el árbol de trabajo, y solo código: los archivos lock, los manifiestos, el YAML de CI y la documentación quedan fuera. Con una ruta, solo se emparejan los archivos que están bajo ella. Un commit masivo (más de `--max-changeset` archivos) relaciona archivos por accidente y se omite, igual que un revert junto con el commit que revierte (un mensaje que empieza con `Revert "`, o `Reapply "` para el revert de un revert, y nombra el commit): juntos no cambiaron nada. Esos commits también quedan fuera de los commits de cada archivo, así que los dos lados de la fuerza cuentan los mismos commits. Los pares igual de fuertes van por commits compartidos y después por ruta (con `--sort-by shared`, al revés), así que `--top` muestra los mismos pares en cada ejecución. Los renombres no se siguen: un archivo se empareja con la ruta que tiene hoy.
+Solo se emparejan archivos que todavía existen en el árbol de trabajo, y solo código: los archivos lock, los manifiestos, el YAML de CI y la documentación quedan fuera. Con una ruta, solo se emparejan los archivos que están bajo ella. Un commit masivo (más de `--max-changeset` archivos) relaciona archivos por accidente y se omite, igual que un revert junto con el commit que revierte (un mensaje que empieza con `Revert "`, o `Reapply "` para el revert de un revert, y nombra el commit): juntos no cambiaron nada. Esos commits también quedan fuera de los commits de cada archivo, así que los dos lados de la fuerza cuentan los mismos commits. Los pares igual de fuertes van por commits compartidos y después por ruta (con `--sort-by shared`, al revés), así que `--top` muestra los mismos pares en cada ejecución. Los archivos se siguen a través de los renombres detectados en el historial: los commits de un archivo antes de ser movido cuentan para él con el nombre que tiene hoy, y un movimiento que deja el contenido como estaba no es evidencia. Los archivos de un commit se cuentan antes de detectar renombres en él, así que una barrida de movimientos sigue siendo la barrida que `--max-changeset` deja fuera.
 
 Ejemplo de salida:
 
@@ -783,7 +783,7 @@ Temporal Coupling — Files That Change Together
 Strong coupling (>= 0.5) suggests hidden dependencies — consider extracting shared abstractions.
 ```
 
-**Aviso:** los renombres de archivos no se siguen a lo largo del historial de git. Los archivos renombrados aparecen como entradas separadas.
+**Aviso:** un renombre se detecta por cuán similar queda el archivo tras el movimiento. Las ediciones anteriores pueden perderse si un archivo se mueve y se reescribe sustancialmente en el mismo commit.
 
 ### `km impact` -- Impacto de un diff
 
@@ -1130,7 +1130,7 @@ km impact --since-ref origin/main --format json
 `Shared` se lee como commits compartidos sobre los commits del archivo modificado.
  `(+1 more)` significa que otro archivo modificado predice el mismo archivo faltante; `--format json` los lista todos. `--format terse` imprime el número de archivos faltantes.
 
-**Aviso:** los renombres de archivos no se siguen a lo largo del historial de git. Un archivo renombrado en el propio diff conserva el historial de su ruta anterior.
+**Aviso:** los archivos se siguen a través de los renombres detectados en el historial de git, con el nombre que tienen donde termina el historial; un movimiento que deja el contenido como estaba no es evidencia. Un archivo renombrado en el propio diff se busca con su ruta anterior, el nombre que tiene donde termina el historial. Un renombre se detecta por cuán similar queda el archivo: un cambio de nombre acompañado de una reescritura extensa puede pasar inadvertido.
 
 ### `km churn` -- Análisis de churn
 
@@ -1261,6 +1261,28 @@ Un import que tiene la forma de un archivo del proyecto pero no resuelve a ningu
 
 El JSON lista las aristas en `edges`, cada una como `{"from", "to", "kind"}`, con `kind` igual a `load`, `compile`, `deferred` o `type`: las que salen de los archivos listados, así que `--top` y `--cycles-only` las acotan igual que a `files`.
 
+`--check FILE` convierte el grafo en una puerta de política en vez de un listado:
+
+```bash
+km deps --check boundaries.toml
+```
+
+El archivo TOML nombra reglas `[[forbid]]`, y el comando falla cuando el grafo muestra una dependencia prohibida. Cada regla tiene un `name` único, un glob `from` y un glob `to` sobre las rutas del grafo — relativas al directorio analizado y escritas con `/`; `*` no cruza componentes de ruta, `**` sí — y un `transitive` opcional (por defecto false).
+
+Sin `transitive`, cada arista de un archivo `from` a uno `to` es una infracción. Con él, un archivo `from` que llega a un archivo `to` — directamente o por una cadena más larga — lo es, y se informa la cadena más corta. Solo se comprueban las aristas internas resueltas, incluidas las `type` y `deferred`, ya que siguen siendo acoplamiento; lo que los extractores no pueden resolver se cuenta, no se comprueba.
+
+Las opciones de exclusión y `--include-tests` se aplican como siempre, así que un selector que no coincide con ningún archivo del grafo es un error, no un pase: una política no puede comprobar lo que el recorrido deja fuera. La tabla lista cada infracción bajo su regla como una cadena de `archivo -[tipo]-> archivo`, el JSON las pone en `violations` junto a `unresolved_count` y `unsupported`, el formato corto las cuenta (`deps violations:N unresolved:M unsupported:K`) y el terse imprime solo el número. Una ejecución limpia sale con 0 y las infracciones con 1.
+
+Un ejemplo de política:
+
+```toml
+[[forbid]]
+name = "no-domain-to-infra"
+from = "src/domain/**"
+to = "src/infra/**"
+transitive = true
+```
+
 Notas sobre Elixir:
 
 - Las dependencias son entre módulos, y la mayoría no necesita import, así que cada nombre de módulo en el código cuenta como una referencia: llamadas, structs, `use`, `import`, `require`, `@behaviour`, `defimpl`. Los comentarios, strings, heredocs y sigils se apartan primero, así que un doctest no es una dependencia.
@@ -1371,6 +1393,7 @@ Notas sobre Kaikai:
 | `--depth N` | Niveles de directorios que la matriz muestra expandidos (por defecto: 1) |
 | `--focus DIR` | Expande solo este directorio de la matriz y los que están sobre él |
 | `--html FILE` | Escribe la matriz como una página HTML interactiva en este archivo |
+| `--check FILE` | Comprueba el grafo contra un archivo TOML de dependencias prohibidas en vez de listarlo; falla si hay infracciones |
 
 Ejemplo de salida:
 
